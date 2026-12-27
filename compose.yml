@@ -1,0 +1,39 @@
+name: gymbilling
+
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "8080:8080"
+    volumes:
+      - .:/var/www/html
+    environment:
+      APP_ENV: dev
+      APP_SECRET: ${APP_SECRET:-b0c7e0586023bec704eaddddc780b9d9}
+      DATABASE_URL: postgresql://${DB_USER:-gymbilling}:${DB_PASS:-gymbilling_dev_pass}@postgres:5432/${DB_NAME:-gymbilling}?serverVersion=18&charset=utf8
+      JWT_SECRET: ${JWT_SECRET:-local-dev-only-jwt-secret-change-in-prod}
+      JWT_TTL_SECONDS: ${JWT_TTL_SECONDS:-900}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-gymbilling}
+      POSTGRES_USER: ${DB_USER:-gymbilling}
+      POSTGRES_PASSWORD: ${DB_PASS:-gymbilling_dev_pass}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-gymbilling} -d ${DB_NAME:-gymbilling}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

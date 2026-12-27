@@ -1,0 +1,685 @@
+openapi: 3.1.0
+info:
+  title: GymBilling Payment API
+  version: 1.0.0
+  description: |
+    Membership invoice payment API built with PHP 8.5, minimal Symfony 7.4 LTS, Doctrine ORM 3, and PostgreSQL 18.
+
+    ### Interactive Walkthrough Guide
+    1. Call **`POST /api/auth/login`** with one of the seeded demo accounts below and copy `access_token`.
+    2. Click **Authorize** (or open the Bearer Auth panel) and paste the token.
+    3. Inspect an invoice with **`GET /api/invoices/{invoiceId}`**.
+    4. Pay an open invoice with **`POST /api/invoices/{invoiceId}/payments`**:
+       - Repeat the exact same request with the same `idempotency_key` to observe an **idempotent replay (`200 OK`, `idempotent_replay: true`)**.
+       - Reuse the same `idempotency_key` with a different amount/method/invoice to trigger **`409 IDEMPOTENCY_KEY_CONFLICT`**.
+       - Use `payment_method: "card_declined"` to trigger a deterministic gateway decline (**`502 PAYMENT_GATEWAY_DECLINED`**) with full PostgreSQL transaction rollback.
+       - Try accessing another member's or another club's invoice to verify **`403 FORBIDDEN`** (tenant + owner isolation via `InvoiceVoter`).
+
+    ### Seeded Demo Accounts (`bin/console app:seed`)
+    | Email | Password | Role | Club |
+    |---|---|---|---|
+    | `alice@amsterdamfit.test` | `MemberPass123!` | `ROLE_MEMBER` | Amsterdam Fit Club |
+    | `bob@amsterdamfit.test` | `MemberPass123!` | `ROLE_MEMBER` | Amsterdam Fit Club |
+    | `admin@amsterdamfit.test` | `AdminPass123!` | `ROLE_CLUB_ADMIN` | Amsterdam Fit Club |
+    | `charlie@rotterdamiron.test` | `MemberPass123!` | `ROLE_MEMBER` | Rotterdam Iron Gym |
+    | `admin@rotterdamiron.test` | `AdminPass123!` | `ROLE_CLUB_ADMIN` | Rotterdam Iron Gym |
+
+servers:
+  - url: /
+    description: Current server
+  - url: https://gymapi.anilsezer.net
+    description: Live Kubernetes demo
+  - url: http://localhost:8080
+    description: Local Docker Compose
+
+tags:
+  - name: Health
+    description: Public Kubernetes liveness/readiness probes and non-leaking health summary.
+  - name: Authentication
+    description: Public credential exchange issuing stateless HS256 JWTs.
+  - name: Invoices & Payments
+    description: Tenant-scoped and owner-scoped billing endpoints protected by Bearer JWT.
+
+paths:
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Kubernetes liveness probe
+      description: Confirms the PHP/HTTP process is alive without hitting PostgreSQL.
+      operationId: healthLive
+      responses:
+        '200':
+          description: Process is alive.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthLiveResponse'
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Kubernetes readiness probe
+      description: Verifies live PostgreSQL connectivity (`SELECT 1`) so traffic only routes to ready pods.
+      operationId: healthReady
+      responses:
+        '200':
+          description: Service and database are ready.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+        '503':
+          description: Database connectivity check failed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthReadyResponse'
+              example:
+                status: unhealthy
+                checks:
+                  database:
+                    status: down
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Overall health summary
+      description: Non-leaking health summary including server clock/timezone diagnostics and database check latency.
+      operationId: healthSummary
+      responses:
+        '200':
+          description: Service is healthy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthSummaryResponse'
+        '503':
+          description: Service is degraded (database unavailable).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthSummaryResponse'
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Authenticate and issue a Bearer JWT
+      description: Verifies email and password against Argon2id/bcrypt hashes via Symfony's `UserPasswordHasherInterface` and returns a signed HS256 JWT.
+      operationId: authLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              aliceMember:
+                summary: Alice (Member - Amsterdam Fit Club)
+                value:
+                  email: alice@amsterdamfit.test
+                  password: MemberPass123!
+              amsterdamAdmin:
+                summary: Club Admin (Amsterdam Fit Club)
+                value:
+                  email: admin@amsterdamfit.test
+                  password: AdminPass123!
+      responses:
+        '200':
+          description: Authentication succeeded.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: Invalid credentials.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Invalid email or password.
+                  request_id: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+        '422':
+          description: Request validation failed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/invoices/{invoiceId}:
+    get:
+      tags: [Invoices & Payments]
+      summary: Get an invoice by ID
+      description: |
+        Returns invoice details if the authenticated user is authorized by `InvoiceVoter::VIEW`
+        (same `club_id`, and either the invoice owner or `ROLE_CLUB_ADMIN`).
+      operationId: getInvoice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          description: Positive integer invoice ID.
+          schema:
+            type: integer
+            minimum: 1
+          example: 1
+      responses:
+        '200':
+          description: Invoice details.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceResponse'
+        '401':
+          description: Missing, invalid, or expired Bearer JWT.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden by tenant or ownership policy (`InvoiceVoter`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Invoice not found.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVOICE_NOT_FOUND
+                  message: Invoice 999 was not found.
+                  request_id: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+
+  /api/invoices/{invoiceId}/payments:
+    post:
+      tags: [Invoices & Payments]
+      summary: Pay an open membership invoice
+      description: |
+        Primary end-to-end transactional payment flow:
+        1. Acquires a PostgreSQL `SELECT ... FOR UPDATE` row lock (`LockMode::PESSIMISTIC_WRITE`) on the invoice.
+        2. Authorizes the actor via `InvoiceVoter::PAY` (same club + owner or club admin).
+        3. Enforces club-scoped idempotency on `(club_id, idempotency_key)` - returns `200 OK` on safe replay, or `409` on parameter mismatch.
+        4. Validates invoice is `OPEN` and payment amount/currency match exactly.
+        5. Charges `PaymentGatewayInterface` (`card_declined` deterministically triggers a `502` and rolls back the transaction).
+        6. Persists `Payment`, transitions `Invoice` to `PAID`, and writes a transactional `OutboxEvent` atomically.
+      operationId: payInvoice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          description: Positive integer invoice ID.
+          schema:
+            type: integer
+            minimum: 1
+          example: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayInvoiceRequest'
+            examples:
+              cardPayment:
+                summary: Standard card payment (49.99 EUR)
+                value:
+                  amount_cents: 4999
+                  currency: EUR
+                  payment_method: card
+                  idempotency_key: pay-inv-1-demo-001
+              simulatedDecline:
+                summary: Simulated gateway decline (triggers 502 + rollback)
+                value:
+                  amount_cents: 4999
+                  currency: EUR
+                  payment_method: card_declined
+                  idempotency_key: pay-inv-1-decline-001
+      responses:
+        '201':
+          description: Payment succeeded and invoice marked `PAID`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '200':
+          description: 'Safe idempotent replay of an already-completed payment (`idempotent_replay: true`).'
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+              example:
+                id: 2
+                invoice_id: 1
+                club_id: 1
+                paid_by_user_id: 2
+                amount_cents: 4999
+                amount_formatted: '49.99 EUR'
+                currency: EUR
+                payment_method: card
+                status: SUCCEEDED
+                gateway_reference: sim_a1b2c3d4e5f60718293a4b5c
+                idempotency_key: pay-inv-1-demo-001
+                idempotent_replay: true
+                created_at: '2026-12-27T17:30:00+00:00'
+        '401':
+          description: Missing, invalid, or expired Bearer JWT.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden by tenant or ownership policy (`InvoiceVoter`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Invoice not found.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Invoice is already paid (`INVOICE_ALREADY_PAID`) or idempotency key was reused with different parameters (`IDEMPOTENCY_KEY_CONFLICT`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                alreadyPaid:
+                  summary: Invoice already paid
+                  value:
+                    error:
+                      code: INVOICE_ALREADY_PAID
+                      message: Invoice 2 is already paid.
+                      details:
+                        invoice_id: 2
+                      request_id: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+                idempotencyConflict:
+                  summary: Idempotency key conflict
+                  value:
+                    error:
+                      code: IDEMPOTENCY_KEY_CONFLICT
+                      message: Idempotency key was already used with different payment parameters.
+                      details:
+                        idempotency_key: pay-inv-1-demo-001
+                      request_id: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+        '422':
+          description: Payload validation error (`VALIDATION_FAILED`) or amount/currency mismatch against the invoice (`PAYMENT_VALIDATION_FAILED`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Payment gateway declined the transaction (`PAYMENT_GATEWAY_DECLINED`); database transaction rolled back cleanly.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_DECLINED
+                  message: 'Payment gateway declined the transaction: Card was declined by the simulated payment gateway.'
+                  request_id: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: HS256 JWT obtained from `POST /api/auth/login`.
+
+  headers:
+    X-Request-Id:
+      description: Correlation ID propagated from the incoming request or generated per request.
+      schema:
+        type: string
+        example: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c
+
+  schemas:
+    HealthLiveResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+          example: ok
+
+    DatabaseCheck:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up, down]
+          example: up
+        latency_ms:
+          type: number
+          format: float
+          example: 1.42
+
+    HealthReadyResponse:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, unhealthy]
+          example: ok
+        checks:
+          type: object
+          required: [database]
+          properties:
+            database:
+              $ref: '#/components/schemas/DatabaseCheck'
+
+    HealthSummaryResponse:
+      type: object
+      required: [status, service, time, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+          example: ok
+        service:
+          type: string
+          example: gymbilling-payment-api
+        time:
+          type: object
+          required: [local, utc, timezone]
+          properties:
+            local:
+              type: string
+              format: date-time
+              example: '2026-12-27T17:30:00+00:00'
+            utc:
+              type: string
+              format: date-time
+              example: '2026-12-27T17:30:00+00:00'
+            timezone:
+              type: string
+              example: UTC
+        checks:
+          type: object
+          required: [database]
+          properties:
+            database:
+              $ref: '#/components/schemas/DatabaseCheck'
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 180
+          example: alice@amsterdamfit.test
+        password:
+          type: string
+          format: password
+          maxLength: 4096
+          example: MemberPass123!
+
+    LoginResponse:
+      type: object
+      required: [access_token, expires_in, user_id, club_id, role, token_type]
+      properties:
+        access_token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          description: Token lifetime in seconds.
+          example: 900
+        user_id:
+          type: integer
+          example: 2
+        club_id:
+          type: integer
+          example: 1
+        role:
+          type: string
+          enum: [ROLE_MEMBER, ROLE_CLUB_ADMIN]
+          example: ROLE_MEMBER
+
+    InvoiceResponse:
+      type: object
+      required:
+        - id
+        - club_id
+        - member_id
+        - amount_cents
+        - amount_formatted
+        - currency
+        - description
+        - status
+        - due_at
+        - paid_at
+        - created_at
+      properties:
+        id:
+          type: integer
+          example: 1
+        club_id:
+          type: integer
+          example: 1
+        member_id:
+          type: integer
+          example: 2
+        amount_cents:
+          type: integer
+          description: Exact integer minor units (e.g. cents) - never floating-point.
+          example: 4999
+        amount_formatted:
+          type: string
+          example: '49.99 EUR'
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: EUR
+        description:
+          type: string
+          example: Monthly Gym Membership - December 2026
+        status:
+          type: string
+          enum: [OPEN, PAID]
+          example: OPEN
+        due_at:
+          type: string
+          format: date-time
+          example: '2027-01-03T17:30:00+00:00'
+        paid_at:
+          type: ['string', 'null']
+          format: date-time
+          example: null
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-27T17:30:00+00:00'
+
+    PayInvoiceRequest:
+      type: object
+      required: [amount_cents, currency, payment_method, idempotency_key]
+      properties:
+        amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Exact payment amount in minor units (cents). Must match the invoice amount.
+          example: 4999
+        currency:
+          type: string
+          pattern: '^[A-Za-z]{3}$'
+          description: 3-letter ISO-4217 currency code. Must match the invoice currency.
+          example: EUR
+        payment_method:
+          type: string
+          enum: [card, sepa_debit, ideal, card_declined]
+          description: Supported payment method (`card_declined` deterministically simulates a gateway decline).
+          example: card
+        idempotency_key:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+          description: Client-generated idempotency key scoped per club.
+          example: pay-inv-1-demo-001
+
+    PaymentResponse:
+      type: object
+      required:
+        - id
+        - invoice_id
+        - club_id
+        - paid_by_user_id
+        - amount_cents
+        - amount_formatted
+        - currency
+        - payment_method
+        - status
+        - gateway_reference
+        - idempotency_key
+        - idempotent_replay
+        - created_at
+      properties:
+        id:
+          type: integer
+          example: 2
+        invoice_id:
+          type: integer
+          example: 1
+        club_id:
+          type: integer
+          example: 1
+        paid_by_user_id:
+          type: integer
+          example: 2
+        amount_cents:
+          type: integer
+          example: 4999
+        amount_formatted:
+          type: string
+          example: '49.99 EUR'
+        currency:
+          type: string
+          example: EUR
+        payment_method:
+          type: string
+          enum: [card, sepa_debit, ideal, card_declined]
+          example: card
+        status:
+          type: string
+          enum: [SUCCEEDED, FAILED]
+          example: SUCCEEDED
+        gateway_reference:
+          type: string
+          example: sim_a1b2c3d4e5f60718293a4b5c
+        idempotency_key:
+          type: string
+          example: pay-inv-1-demo-001
+        idempotent_replay:
+          type: boolean
+          example: false
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-27T17:30:00+00:00'
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: VALIDATION_FAILED
+        message:
+          type: string
+          example: Request validation failed.
+        details:
+          type: object
+          additionalProperties: true
+        request_id:
+          type: string
+          example: 9f4c2a1b8e7d6c5a4b3c2d1e0f9a8b7c

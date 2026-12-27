@@ -1,0 +1,34 @@
+# Dependencies
+/vendor/
+
+# Symfony runtime artifacts & local secrets
+/.env.local
+/.env.local.php
+/.env.*.local
+/config/secrets/prod/prod.decrypt.private.php
+/k8s/secret.yaml
+/k8s/*.secret.yaml
+/public/bundles/
+/var/
+
+# Test & static analysis caches
+/.phpunit.cache/
+.phpunit.result.cache
+.phpstan.cache/
+/coverage/
+
+# IDE & OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local interview prep & planning docs (never commit or submit)
+AGENTS.md
+TASK_PLAN.md
+JOB_DESCRIPTION.md
+INTERVIEW_TASK.md
+POINTS.md
+INTERVIEW_QA.md
+OBSERVABILITY_PLAN.md
+commands.md

@@ -1,0 +1,158 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-gymbilling
+  namespace: observability
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: gymbilling
+data:
+  gymbilling-observability.json: |
+    {
+      "uid": "gymbilling-api-overview",
+      "title": "GymBilling API - Payments & RED Observability",
+      "tags": ["gymbilling", "payments", "otel"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 2,
+      "refresh": "15s",
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": false,
+              "text": "Prometheus",
+              "value": "Prometheus"
+            },
+            "hide": 0,
+            "includeAll": false,
+            "label": "Datasource",
+            "multi": false,
+            "name": "datasource",
+            "options": [],
+            "query": "prometheus",
+            "queryValue": "",
+            "refresh": 1,
+            "regex": "",
+            "skipUrlSync": false,
+            "type": "datasource"
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "bargauge",
+          "title": "Payment Outcomes (Total)",
+          "description": "Business counter gymbilling_payments_total grouped by outcome (succeeded, idempotent_replay, declined, conflict, already_paid).",
+          "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (gymbilling_payments_total{exported_job=\"gymbilling/gymbilling-api\"})",
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "lcd",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "HTTP Requests by Route & Status",
+          "description": "Low-cardinality HTTP request counts keyed by Symfony route name and status code.",
+          "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (http_route, http_response_status_code) (http_server_requests_total{exported_job=\"gymbilling/gymbilling-api\"})",
+              "legendFormat": "{{http_route}} ({{http_response_status_code}})"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "P95 Payment & PSP Charge Latency (ms)",
+          "description": "95th percentile latency for POST /api/invoices/{id}/payments vs isolated PSP charge duration.",
+          "gridPos": { "h": 9, "w": 12, "x": 0, "y": 9 },
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (http_server_request_duration_milliseconds_bucket{exported_job=\"gymbilling/gymbilling-api\", http_route=\"api_invoices_pay\"}))",
+              "legendFormat": "POST api_invoices_pay (P95)"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (gymbilling_psp_charge_duration_milliseconds_bucket{exported_job=\"gymbilling/gymbilling-api\"}))",
+              "legendFormat": "PSP charge (P95)"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms"
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "HTTP 5xx Error Rate (%)",
+          "description": "Percentage of API requests returning 5xx responses (e.g. 502 PSP decline or 500 unexpected failure).",
+          "gridPos": { "h": 9, "w": 12, "x": 12, "y": 9 },
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "100 * (sum(http_server_requests_total{exported_job=\"gymbilling/gymbilling-api\", http_response_status_code=~\"5..\"}) or vector(0)) / clamp_min(sum(http_server_requests_total{exported_job=\"gymbilling/gymbilling-api\"}), 1)",
+              "legendFormat": "5xx %"
+            }
+          ],
+          "options": {
+            "graphMode": "area",
+            "colorMode": "value",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "decimals": 1,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "orange", "value": 5 },
+                  { "color": "red", "value": 20 }
+                ]
+              }
+            },
+            "overrides": []
+          }
+        }
+      ]
+    }

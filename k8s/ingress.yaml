@@ -1,0 +1,30 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gymbilling-api
+  namespace: gymbilling
+  labels:
+    app: gymbilling-api
+    app.kubernetes.io/name: gymbilling-api
+    app.kubernetes.io/part-of: gymbilling
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - gymapi.anilsezer.net
+      secretName: gymapi-tls
+  rules:
+    - host: gymapi.anilsezer.net
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gymbilling-api
+                port:
+                  number: 80
