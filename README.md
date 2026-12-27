@@ -6,12 +6,14 @@ Designed to be read end-to-end in 40-60 minutes while demonstrating transactiona
 
 ---
 
-## Interactive API Docs
+## Live Demo & Interactive API Docs
 
-- **Interactive API Reference (Scalar):** `http://localhost:8080/docs/` (served locally via Docker Compose)
-- **OpenAPI 3.1 Specification:** `public/openapi.yaml` (`http://localhost:8080/openapi.yaml`)
+A live public demo is deployed on Kubernetes (TLS via `cert-manager` + Traefik) and pre-seeded with the demo accounts listed below so you can test the API directly from Scalar UI or `curl`:
 
-> Note: A public live demo endpoint is not currently deployed. Use the Local Quick Start below (Docker Compose + Scalar UI or `curl`) to run the full API and PostgreSQL 18 stack locally in under a minute.
+- **Base URL:** `https://gymapi.anilsezer.net`
+- **Interactive API Reference (Scalar):** https://gymapi.anilsezer.net/docs/ (local: `http://localhost:8080/docs/`)
+- **OpenAPI 3.1 Specification:** https://gymapi.anilsezer.net/openapi.yaml (source: `public/openapi.yaml`)
+- **Health Summary:** https://gymapi.anilsezer.net/health
 
 ---
 
@@ -90,22 +92,24 @@ Local URLs:
 
 ### Quick `curl` Smoke Test (Login -> Pay Invoice -> Idempotent Replay)
 
-After running `app:seed`, Alice's open December invoice is ID `1` (`4999` cents, `EUR`):
+Works against both the live demo (`https://gymapi.anilsezer.net`) and a local Docker Compose instance (`http://localhost:8080`). After seeding (`app:seed`), Alice's open December invoice is ID `1` (`4999` cents, `EUR`):
 
 ```bash
+BASE_URL="https://gymapi.anilsezer.net" # or http://localhost:8080 for local Docker Compose
+
 # 1. Log in as Alice and extract the Bearer JWT (requires jq, or copy access_token manually)
-TOKEN=$(curl -sS -X POST http://localhost:8080/api/auth/login \
+TOKEN=$(curl -sS -X POST "$BASE_URL/api/auth/login" \
   -H "Content-Type: application/json" \
   -d '{"email":"alice@amsterdamfit.test","password":"MemberPass123!"}' | jq -r '.access_token')
 
 # 2. Pay invoice #1 (returns 201 Created, idempotent_replay: false)
-curl -i -X POST http://localhost:8080/api/invoices/1/payments \
+curl -i -X POST "$BASE_URL/api/invoices/1/payments" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount_cents":4999,"currency":"EUR","payment_method":"card","idempotency_key":"demo-alice-inv1-001"}'
 
 # 3. Replay the exact same request with the same idempotency_key (returns 200 OK, idempotent_replay: true)
-curl -i -X POST http://localhost:8080/api/invoices/1/payments \
+curl -i -X POST "$BASE_URL/api/invoices/1/payments" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount_cents":4999,"currency":"EUR","payment_method":"card","idempotency_key":"demo-alice-inv1-001"}'
