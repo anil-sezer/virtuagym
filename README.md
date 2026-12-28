@@ -153,9 +153,8 @@ Individual commands:
 
 ## Honest Trade-Offs & What I Would Change for Production
 
-1. **External PSP call inside the DB transaction:** Holding a `SELECT ... FOR UPDATE` row lock while calling an external payment gateway is acceptable for a simulated adapter in a demo, but risky under real network latency (connection pool exhaustion). In production, I would split this into a two-phase flow: commit a `PENDING` payment attempt and release the lock, call the PSP with a provider idempotency key, and finalize via signed webhooks + a reconciliation job.
-2. **Stateless JWT without revocation:** Tokens expire after 15 minutes (`JWT_TTL_SECONDS=900`), which keeps auth stateless, but forced logout or compromised credentials cannot be revoked early. In production, I would add refresh token rotation and a Redis-backed revocation list.
-3. **Outbox table without a bundled relay worker:** `outbox_events` is persisted atomically in PostgreSQL, ready for Debezium / Kafka Connect or a polling relay worker; omitting a broker keeps the repository small enough for a 40-60 minute review.
-4. **No rate limiting on `/api/auth/login`:** Production should add IP + account throttling (e.g., Symfony RateLimiter backed by Redis or API gateway rate limits) and brute-force alerting.
-5. **Public `/docs/` and `/health` endpoints:** Exposed publicly here for the live demo; in production, `/docs/`, `/openapi.yaml`, and `/health` should be restricted to internal ingress / VPN / forward-auth (while keeping `/health/live` and `/health/ready` cluster-internal for kubelet probes).
-6. **Exact single-currency full payment only:** Real gym billing adds partial payments, SEPA Direct Debit async settlement states, refunds, and credit notes.
+1. **Stateless JWT without revocation:** Tokens expire after 15 minutes (`JWT_TTL_SECONDS=900`), which keeps auth stateless, but forced logout or compromised credentials cannot be revoked early. In production, I would add refresh token rotation and a Redis-backed revocation list.
+2. **Outbox table without a bundled relay worker:** `outbox_events` is persisted atomically in PostgreSQL, ready for Debezium / Kafka Connect or a polling relay worker; omitting a broker keeps the repository small enough for a 40-60 minute review.
+3. **No rate limiting on `/api/auth/login`:** Production should add IP + account throttling (e.g., Symfony RateLimiter backed by Redis or API gateway rate limits) and brute-force alerting.
+4. **Public `/docs/` and `/health` endpoints:** Exposed publicly here for the live demo; in production, `/docs/`, `/openapi.yaml`, and `/health` should be restricted to internal ingress / VPN / forward-auth (while keeping `/health/live` and `/health/ready` cluster-internal for kubelet probes).
+5. **Exact single-currency full payment only:** Real gym billing adds partial payments, SEPA Direct Debit async settlement states, refunds, and credit notes.

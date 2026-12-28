@@ -32,3 +32,6 @@ POINTS.md
 INTERVIEW_QA.md
 OBSERVABILITY_PLAN.md
 commands.md
+pick-question.ps1
+.quiz-state.json
+my-notes.md
